@@ -1,5 +1,10 @@
 //! everystate: a TLA+ model checker (TLC-compatible). The core is free of direct file-system, clock
 //! and process access (see `host`), so it also builds for WebAssembly.
+
+/// A hash of the source this build was made from, which changes with any edit to the checker: what a
+/// caller that keeps a check's results writes beside them, to know when another checker made them.
+pub const SOURCES: &str = env!("EVERYSTATE_SOURCES");
+
 pub mod ast;
 pub mod bundled;
 pub mod cfg;

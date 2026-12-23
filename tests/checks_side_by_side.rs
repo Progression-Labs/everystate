@@ -61,7 +61,14 @@ ASSUME Table
 /// The exit status, and the lines that do not depend on the clock: what the spec printed and the
 /// count of states.
 fn check(name: &str, word: &str) -> (i32, Vec<String>) {
-    let (name, text) = (name.to_string(), spec(name, word));
+    let (code, out) = run(name, spec(name, word), &[]);
+    let kept = out.lines().filter(|l| l.starts_with("\"CASE|") || l.contains(" distinct states found"));
+    (code, kept.map(String::from).collect())
+}
+
+/// The exit status and the report of the module `name` of source `text`, checked with `options`.
+fn run(name: &str, text: String, options: &'static [&'static str]) -> (i32, String) {
+    let name = name.to_string();
     const STACK: usize = 256 << 20;
     std::thread::Builder::new()
         .stack_size(STACK)
@@ -74,15 +81,15 @@ fn check(name: &str, word: &str) -> (i32, Vec<String>) {
                 ],
                 out: RefCell::default(),
             });
-            let args = ["-workers", "2", "-config", &format!("/{name}.cfg"), &format!("/{name}.tla")].map(String::from);
+            let mut args = ["-workers", "2", "-config", &format!("/{name}.cfg"), &format!("/{name}.tla")].map(String::from).to_vec();
+            args.extend(options.iter().map(|o| o.to_string()));
             let code = everystate::cli::run_cli(&args, host.clone(), &[]);
-            let out = host.out.borrow();
-            let kept = out.lines().filter(|l| l.starts_with("\"CASE|") || l.contains(" distinct states found"));
-            (code, kept.map(String::from).collect())
+            let out = host.out.borrow().clone();
+            (code, out)
         })
         .unwrap()
         .join()
-        .unwrap_or_else(|_| (-1, vec!["the checker panicked".into()]))
+        .unwrap_or_else(|_| (-1, "the checker panicked".into()))
 }
 
 /// The string table is the process's, and each check empties it as it starts: beside another
@@ -112,4 +119,23 @@ fn checks_started_at_once_report_what_each_reports_alone() {
             assert!(alone == beside, "round {round}: {name} exited {} beside the others, first different line {first:?}", beside.0);
         }
     }
+}
+
+/// `-cdot` is the run's it was given to: the next in the process refuses `\\cdot`, as TLC does.
+#[test]
+fn an_option_of_one_check_is_not_the_next_ones() {
+    let text = r#"---- MODULE Composed ----
+EXTENDS Naturals
+VARIABLE n
+Init == n = 0
+Step == n < 4 /\ n' = n + 1
+Next == Step \cdot Step
+Spec == Init /\ [][Next]_n
+====
+"#;
+    let refusal = "does not support action composition";
+    let (_, with) = run("Composed", text.into(), &["-cdot"]);
+    assert!(!with.contains(refusal), "{with}");
+    let (_, without) = run("Composed", text.into(), &[]);
+    assert!(without.contains(refusal), "{without}");
 }

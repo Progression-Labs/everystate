@@ -391,6 +391,8 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     // order, and a table left by an earlier run in this process changes the order states are found.
     // The table is the process's, so a run started on another thread waits until this one ends.
     let _checking = crate::intern::begin_check();
+    // Off unless this run's own arguments turn it on, whatever an earlier run in the process had.
+    crate::eval::CDOT.store(false, std::sync::atomic::Ordering::Relaxed);
     // `everystate conform ...`: trace conformance (a lone `conform` is still the spec conform.tla)
     if argv.len() > 1 && argv[0] == "conform" {
         return crate::conform::run_cli(&argv[1..], host, library_paths);
@@ -1058,13 +1060,14 @@ pub fn run_xml_exporter(argv: &[String], host: HostRef, library_paths: &[String]
 /// `java -cp tla2tools.jar tlc2.TLC ...` can run on everystate unchanged.
 pub fn run_java_shim(argv: &[String], host: HostRef) -> i32 {
     let mut libs: Vec<String> = vec![];
+    let mut cdot = false;
     let mut i = 0;
     while i < argv.len() {
         let a = &argv[i];
         if let Some(l) = a.strip_prefix("-DTLA-Library=") {
             libs.extend(l.split([':', ';']).filter(|x| !x.is_empty()).map(|x| x.to_string()));
         } else if a == "-Dtlc2.tool.impl.Tool.cdot=true" {
-            crate::eval::CDOT.store(true, std::sync::atomic::Ordering::Relaxed);
+            cdot = true;
         } else if a == "-cp" || a == "-classpath" || a == "-jar" {
             i += 1;
         } else if !a.starts_with('-') {
@@ -1075,6 +1078,11 @@ pub fn run_java_shim(argv: &[String], host: HostRef) -> i32 {
     let main = argv.get(i).map(|s| s.as_str());
     let rest: &[String] = if i + 1 <= argv.len() { &argv[(i + 1).min(argv.len())..] } else { &[] };
     match main {
+        Some("tlc2.TLC") if cdot => {
+            let mut rest = rest.to_vec();
+            rest.push("-cdot".into());
+            run_cli(&rest, host, &libs)
+        }
         Some("tlc2.TLC") => run_cli(rest, host, &libs),
         Some("tla2sany.xml.XMLExporter") => run_xml_exporter(rest, host, &libs, false),
         Some("tla2sany.SANY") => run_xml_exporter(rest, host, &libs, true),
