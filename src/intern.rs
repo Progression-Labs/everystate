@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct Name(pub u32);
@@ -208,17 +208,26 @@ fn str_hash_slow(id: StrId) -> u64 {
     }
     h
 }
-/// Forgets every string interned so far: the process-wide table, whether a typed model value
-/// exists, and this thread's caches in front of them. A check calls it before it starts, so a
-/// second check in the same process interns in its own first-seen order (TLC's), as a fresh
-/// process would, and does not explore in an order left by the one before.
-pub fn reset_strings() {
+/// Held by the one check that uses the process's string table (see `begin_check`).
+static CHECKING: Mutex<()> = Mutex::new(());
+
+/// Waits for the check running in this process, if there is one, then forgets every string
+/// interned so far: the process-wide table, whether a typed model value exists, and this
+/// thread's caches in front of them. A check calls it before it starts and keeps what it returns
+/// until it ends, so it interns in its own first-seen order (TLC's), as a fresh process would:
+/// not in an order left by the check before it, and with no string taken from under it by one
+/// started beside it, whose words it would then print as its own.
+#[must_use = "the string table is this check's only while this is held"]
+pub fn begin_check() -> MutexGuard<'static, ()> {
+    // A check that panicked left nothing here that is not cleared below.
+    let checking = CHECKING.lock().unwrap_or_else(|e| e.into_inner());
     *GLOBAL_STRS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     ANY_TYPED.store(false, std::sync::atomic::Ordering::Relaxed);
     STRS.with(|c| *c.borrow_mut() = StrCache::default());
     STR_HASH_TABLE.with(|t| t.borrow_mut().clear());
     STR_HASHES.with(|c| c.set((std::ptr::null(), 0)));
     MV_TYPES.with(|c| c.borrow_mut().clear());
+    checking
 }
 pub fn str_of(id: StrId) -> Rc<str> {
     STRS.with(|t| {
@@ -309,11 +318,11 @@ mod tests {
     /// zero's 59 specs run one after another in one process found Headset.laser.fails' violation
     /// after 4 states generated where a fresh process (and TLC) found it after 10.
     #[test]
-    fn a_reset_starts_the_string_order_again() {
+    fn a_check_starts_the_string_order_again() {
         let _ = str_id("intern-test-b");
         let _ = str_id("intern-test-a");
         model_value("t_typed");
-        reset_strings();
+        let _checking = begin_check();
         assert!(!any_typed());
         assert_eq!(str_id("intern-test-a"), StrId(0));
         assert_eq!(str_of(StrId(0)).as_ref(), "intern-test-a");
