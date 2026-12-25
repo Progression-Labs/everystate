@@ -1,5 +1,6 @@
 //! Names this build by what it was made from: `everystate::SOURCES`, a hash of every file under `src/`
-//! and `lib/`. The version stands still between releases, and a git pin says nothing of local edits.
+//! and `lib/`, and `everystate::TOOLCHAIN`, the compiler. The version stands still between releases,
+//! and a git pin says nothing of local edits.
 use std::path::{Path, PathBuf};
 
 fn files(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -30,4 +31,9 @@ fn main() {
         }
     }
     println!("cargo:rustc-env=EVERYSTATE_SOURCES={hash:016x}");
+    let rustc = std::env::var_os("RUSTC").expect("cargo names the compiler");
+    let said = std::process::Command::new(&rustc).arg("-V").output().unwrap_or_else(|e| panic!("{}: {e}", rustc.display()));
+    let version = String::from_utf8(said.stdout).expect("a compiler version in UTF-8");
+    assert!(said.status.success() && !version.trim().is_empty(), "{} -V said nothing", rustc.display());
+    println!("cargo:rustc-env=EVERYSTATE_TOOLCHAIN={}", version.trim());
 }

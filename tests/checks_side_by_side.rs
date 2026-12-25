@@ -61,13 +61,16 @@ ASSUME Table
 /// The exit status, and the lines that do not depend on the clock: what the spec printed and the
 /// count of states.
 fn check(name: &str, word: &str) -> (i32, Vec<String>) {
-    let (code, out) = run(name, spec(name, word), &[]);
+    let (code, out) = run(name, spec(name, word), CFG, &[]);
     let kept = out.lines().filter(|l| l.starts_with("\"CASE|") || l.contains(" distinct states found"));
     (code, kept.map(String::from).collect())
 }
 
-/// The exit status and the report of the module `name` of source `text`, checked with `options`.
-fn run(name: &str, text: String, options: &'static [&'static str]) -> (i32, String) {
+const CFG: &str = "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n";
+
+/// The exit status and the report of the module `name` of source `text`, checked as `cfg` says with
+/// `options`.
+fn run(name: &str, text: String, cfg: &'static str, options: &'static [&'static str]) -> (i32, String) {
     let name = name.to_string();
     const STACK: usize = 256 << 20;
     std::thread::Builder::new()
@@ -77,7 +80,7 @@ fn run(name: &str, text: String, options: &'static [&'static str]) -> (i32, Stri
             let host = Rc::new(Memory {
                 files: vec![
                     (format!("{name}.tla"), text),
-                    (format!("{name}.cfg"), "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n".into()),
+                    (format!("{name}.cfg"), cfg.into()),
                 ],
                 out: RefCell::default(),
             });
@@ -121,6 +124,47 @@ fn checks_started_at_once_report_what_each_reports_alone() {
     }
 }
 
+/// The answer itself: a constant given in the `.cfg` is compared with the module's strings by their
+/// places in the table, and one emptied between reading the two files gives a string of each the same
+/// place. zero's Commits, whose `Mutant = "none"` then equalled `"nodedup"`, was reported to break an
+/// invariant it keeps (exit 12, zero #1173).
+#[test]
+fn a_constant_beside_other_checks_equals_no_other_string() {
+    let others = (0..60).map(|k| format!("Mutant # \"other-{k}\"")).collect::<Vec<_>>().join(" /\\ ");
+    let text = format!(
+        r#"---- MODULE Constant ----
+EXTENDS Naturals
+CONSTANT Mutant
+VARIABLE n
+Init == n = 0
+Next == n < 3 /\ n' = n + 1
+Spec == Init /\ [][Next]_n
+Alone == {others}
+====
+"#
+    );
+    let cfg = "SPECIFICATION Spec\nCONSTANT Mutant = \"none\"\nINVARIANT Alone\nCHECK_DEADLOCK FALSE\n";
+    for round in 0..200 {
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    start.wait();
+                    let (code, out) = run("Constant", text.clone(), cfg, &[]);
+                    assert_eq!(code, 0, "round {round}: {out}");
+                });
+            }
+        });
+    }
+}
+
+/// The build names its compiler, so results kept from one built by another are known as such.
+#[test]
+fn a_build_names_the_compiler_it_was_made_with() {
+    let rustc = std::process::Command::new(std::env::var_os("RUSTC").unwrap_or("rustc".into())).arg("-V").output().unwrap();
+    assert_eq!(everystate::TOOLCHAIN, String::from_utf8(rustc.stdout).unwrap().trim());
+}
+
 /// `-cdot` is the run's it was given to: the next in the process refuses `\\cdot`, as TLC does.
 #[test]
 fn an_option_of_one_check_is_not_the_next_ones() {
@@ -134,8 +178,8 @@ Spec == Init /\ [][Next]_n
 ====
 "#;
     let refusal = "does not support action composition";
-    let (_, with) = run("Composed", text.into(), &["-cdot"]);
+    let (_, with) = run("Composed", text.into(), CFG, &["-cdot"]);
     assert!(!with.contains(refusal), "{with}");
-    let (_, without) = run("Composed", text.into(), &[]);
+    let (_, without) = run("Composed", text.into(), CFG, &[]);
     assert!(without.contains(refusal), "{without}");
 }
